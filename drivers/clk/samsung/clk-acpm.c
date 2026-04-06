@@ -91,6 +91,16 @@ static const struct acpm_clk_driver_data acpm_clk_gs101 = {
 	.mbox_chan_id = 0,
 };
 
+/*
+ * GS201 (Tensor G2) has the same ACPM DVFS clock sequence as GS101 —
+ * identical channel ordering (MIF=0 … BO=13) and mailbox channel 0.
+ */
+static const struct acpm_clk_driver_data acpm_clk_gs201 = {
+	.clks = gs101_acpm_clks,
+	.nr_clks = ARRAY_SIZE(gs101_acpm_clks),
+	.mbox_chan_id = 0,
+};
+
 static unsigned long acpm_clk_recalc_rate(struct clk_hw *hw,
 					  unsigned long parent_rate)
 {
@@ -203,6 +213,7 @@ static int acpm_clk_probe(struct platform_device *pdev)
 static const struct platform_device_id acpm_clk_id[] = {
 	{ .name = "exynos850-acpm-clk", (kernel_ulong_t)&acpm_clk_exynos850 },
 	{ .name = "gs101-acpm-clk", (kernel_ulong_t)&acpm_clk_gs101 },
+	{ .name = "gs201-acpm-clk", (kernel_ulong_t)&acpm_clk_gs201 },
 	{ }
 };
 MODULE_DEVICE_TABLE(platform, acpm_clk_id);
