@@ -2840,7 +2840,7 @@ static const struct exynos5_usbdrd_phy_config phy_cfg_gs101[] = {
  * tables would have to come from the AOSP gs PHY driver at
  * source.aosp-backup/private/google-modules/soc/gs/drivers/phy/samsung/.
  */
-static void exynos5_usbdrd_gs201_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
+static int exynos5_usbdrd_gs201_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
 {
 	/*
 	 * Empirical: any subset of the gs101 PIPE3 init that includes the
@@ -2854,6 +2854,7 @@ static void exynos5_usbdrd_gs201_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
 	 * "default" state. HS RX bring-up happens entirely in
 	 * exynos5_usbdrd_gs201_utmi_init below.
 	 */
+	return 0;
 }
 
 /*
@@ -2872,7 +2873,7 @@ static void exynos5_usbdrd_gs201_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
  * exynos850_usbdrd_utmi_init runs internally, so doing them up front rather
  * than weaving into the gs101 sequence works.
  */
-static void exynos5_usbdrd_gs201_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
+static int exynos5_usbdrd_gs201_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
 {
 	void __iomem *regs_base = phy_drd->reg_phy;
 	u32 reg;
@@ -2904,6 +2905,8 @@ static void exynos5_usbdrd_gs201_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
 	reg = readl(regs_base + EXYNOS850_DRD_HSP);
 	reg &= ~(HSP_EN_UTMISUSPEND | HSP_COMMONONN);
 	writel(reg, regs_base + EXYNOS850_DRD_HSP);
+
+	return 0;
 }
 
 static const struct exynos5_usbdrd_phy_config phy_cfg_gs201[] = {
@@ -2938,7 +2941,7 @@ static const struct exynos5_usbdrd_phy_config phy_cfg_gs201[] = {
  * gated on bit 0x40 / `> 0x500` predicates).  See gs-usb.md for the ranked
  * empirical-state context that motivates this graft.
  */
-static void exynos5_usbdrd_gs201_aosp_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
+static int exynos5_usbdrd_gs201_aosp_utmi_init(struct exynos5_usbdrd_phy *phy_drd)
 {
 	struct phy_usb_instance *inst = &phy_drd->phys[0];
 	u32 reg;
@@ -3150,6 +3153,8 @@ static void exynos5_usbdrd_gs201_aosp_utmi_init(struct exynos5_usbdrd_phy *phy_d
 	dev_info(phy_drd->dev, "DWC3-DBG: re-asserted HS tune post-PMA (fix#3)\n");
 
 	dev_info(phy_drd->dev, "DWC3-DBG: AOSP CAL graft phy_init done\n");
+
+	return 0;
 }
 
 /*
@@ -3159,8 +3164,9 @@ static void exynos5_usbdrd_gs201_aosp_utmi_init(struct exynos5_usbdrd_phy *phy_d
  * PIPE3 init entirely — the link's pipe_pclk source stays at the bootloader
  * default and dwc3 ep0out enables cleanly.
  */
-static void exynos5_usbdrd_gs201_aosp_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
+static int exynos5_usbdrd_gs201_aosp_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
 {
+	return 0;
 }
 
 static const struct exynos5_usbdrd_phy_config phy_cfg_gs201_aosp[] = {
