@@ -43,6 +43,7 @@ pub(crate) struct EdgeTpuPlatformDriver;
 #[pin_data(PinnedDrop)]
 pub(crate) struct EdgeTpuPlatformData<'bound> {
     // The DRM registration: dropped (unregistering the accel node) on unbind.
+    #[pin]
     _reg: drm::Registration<'bound, EdgeTpuDriver>,
     // The ACPM DVFS clock ("tpu", channel 7) is the TPU block's rail-power
     // primitive (same model as the mainline GPU). Held for the device's
@@ -74,131 +75,130 @@ impl platform::Driver for EdgeTpuPlatformDriver {
         pdev: &'bound platform::Device<Core<'_>>,
         _info: Option<&'bound Self::IdInfo>,
     ) -> impl PinInit<Self::Data<'bound>, Error> + 'bound {
-        // Defer until the TPU is attached to its SysMMU. samsung_iommu loads in
-        // parallel with this module; binding first makes the IOMMU attach late
-        // ("late IOMMU probe at driver bind", seen on 1 of 11 fast boots), under
-        // a driver that already set up its buffers. Nothing is acquired yet, so
-        // deferring here unwinds cleanly.
-        // SAFETY: `pdev` is a valid bound platform device for the call.
-        if !unsafe { bindings::edgetpu_iommu_ready(pdev.as_ref().as_raw()) } {
-            dev_info!(pdev, "edgetpu: SysMMU not attached yet, deferring probe\n");
-            Err::<(), _>(EPROBE_DEFER)?;
-        }
-
-        // Gate the whole probe on GSA/Trusty IPC being reachable, BEFORE acquiring
-        // any resources. edgetpu's platform device probes ~10-80 ms before the
-        // trusty_ipc virtio transport comes online, so on the very first cold boot
-        // the GSA channel can't open (tipc_create_channel -> -ENOENT) and firmware
-        // bring-up would abort permanently while the accel node still registers
-        // (making the dead TPU look alive). Returning EPROBE_DEFER asks the driver
-        // core to retry once trusty_ipc is up.
-        //
-        // This must be the very first thing so a deferral unwinds cleanly: no reg
-        // regions are requested yet, and — critically — the "tpu" clock is not yet
-        // prepare_enable'd. `Clk`'s Drop only clk_put's; it does NOT
-        // clk_disable_unprepare, so deferring after clk.prepare_enable() would leak
-        // one clock-enable ref per retry. A bare GET_STATE query needs neither the
-        // reg mapping nor the TPU rail — only the GSA Trusty channel.
-        match crate::gsa::Gsa::get(pdev.as_ref())
-            .and_then(|g| g.send_cmd(crate::gsa::GSA_TPU_GET_STATE))
-        {
-            Ok(_) => {}
-            Err(e) if e == ENOENT => {
-                dev_info!(pdev, "edgetpu: GSA/Trusty IPC not ready yet, deferring probe\n");
+        pin_init::pin_init_scope(move || {
+            // Defer until the TPU is attached to its SysMMU. samsung_iommu loads in
+            // parallel with this module; binding first makes the IOMMU attach late
+            // ("late IOMMU probe at driver bind", seen on 1 of 11 fast boots), under
+            // a driver that already set up its buffers. Nothing is acquired yet, so
+            // deferring here unwinds cleanly.
+            // SAFETY: `pdev` is a valid bound platform device for the call.
+            if !unsafe { bindings::edgetpu_iommu_ready(pdev.as_ref().as_raw()) } {
+                dev_info!(pdev, "edgetpu: SysMMU not attached yet, deferring probe\n");
                 Err::<(), _>(EPROBE_DEFER)?;
             }
-            // Any other error: proceed and let the real bring-up below report it.
-            Err(_) => {}
-        }
 
-        // Map the two reg windows: index 0 = main TPU CSR block (2 MiB),
-        // index 1 = SSMT stream-ID table (64 KiB). Used by the boot bring-up
-        // and dropped at the end of probe.
-        let reg = pdev
-            .io_request_by_index(0)
-            .ok_or(ENODEV)?
-            .iomap_sized::<SZ_2M>()?;
-        let ssmt = pdev
-            .io_request_by_index(1)
-            .ok_or(ENODEV)?
-            .iomap_sized::<SZ_64K>()?;
+            // Gate the whole probe on GSA/Trusty IPC being reachable, BEFORE acquiring
+            // any resources. edgetpu's platform device probes ~10-80 ms before the
+            // trusty_ipc virtio transport comes online, so on the very first cold boot
+            // the GSA channel can't open (tipc_create_channel -> -ENOENT) and firmware
+            // bring-up would abort permanently while the accel node still registers
+            // (making the dead TPU look alive). Returning EPROBE_DEFER asks the driver
+            // core to retry once trusty_ipc is up.
+            //
+            // This must be the very first thing so a deferral unwinds cleanly: no reg
+            // regions are requested yet, and — critically — the "tpu" clock is not yet
+            // prepare_enable'd. `Clk`'s Drop only clk_put's; it does NOT
+            // clk_disable_unprepare, so deferring after clk.prepare_enable() would leak
+            // one clock-enable ref per retry. A bare GET_STATE query needs neither the
+            // reg mapping nor the TPU rail — only the GSA Trusty channel.
+            match crate::gsa::Gsa::get(pdev.as_ref())
+                .and_then(|g| g.send_cmd(crate::gsa::GSA_TPU_GET_STATE))
+            {
+                Ok(_) => {}
+                Err(e) if e == ENOENT => {
+                    dev_info!(pdev, "edgetpu: GSA/Trusty IPC not ready yet, deferring probe\n");
+                    Err::<(), _>(EPROBE_DEFER)?;
+                }
+                // Any other error: proceed and let the real bring-up below report it.
+                Err(_) => {}
+            }
 
-        // The Edge TPU is a 36-bit DMA master (rio: dma_set_mask(36)).
-        // SAFETY: the device is still probing; no concurrent DMA use.
-        unsafe { pdev.dma_set_mask_and_coherent(DmaMask::try_new(36)?)? };
+            // Map the two reg windows: index 0 = main TPU CSR block (2 MiB),
+            // index 1 = SSMT stream-ID table (64 KiB). Used by the boot bring-up
+            // and dropped at the end of probe.
+            let reg = pdev
+                .io_request_by_index(0)
+                .ok_or(ENODEV)?
+                .iomap_sized::<SZ_2M>()?;
+            let ssmt = pdev
+                .io_request_by_index(1)
+                .ok_or(ENODEV)?
+                .iomap_sized::<SZ_64K>()?;
 
-        // Power the TPU rail via the ACPM DVFS channel (clk "tpu"). Requesting a
-        // non-zero rate is what actually powers the block on this port — there is
-        // no genpd yet (same as the mainline GPU). Kept alive in the driver data.
-        //
-        // Bring the TPU up at UUD (226 MHz) — the janeiro DVFS *floor*, not the
-        // ceiling (config-pwr-state.h: UUD 226 / SUD 627 / UD 845 / NOM 1066 MHz).
-        // Pinning NOM (1066) here the instant the firmware starts is a sharp
-        // current step that trips the IF-PMIC (max77759) UVLO at ~12.2 s of boot,
-        // *while GPU + display are also ramping* — a reboot loop
-        // (0xcfcd UVLO). Coming up at the floor removes that boot-time current
-        // step; the rate is raised on demand for inference via the runtime knob
-        // (`/sys/kernel/debug/edgetpu/tpu_clk_hz`, edgetpu_dvfs_debugfs_init).
-        // The firmware runs correctly at any DVFS state, just slower per mailbox
-        // op at a lower clock (SUD/627 was ~1.7× slower than NOM; the whole
-        // per-submit gap vs the AOSP chardev was this clock, not driver overhead).
-        let clk = Clk::get(pdev.as_ref(), Some(c"tpu"))?;
-        clk.set_rate(Hertz::from_mhz(226))?; // UUD — the DVFS floor (see above)
-        clk.prepare_enable()?;
-        // Expose a debugfs knob to set the TPU DVFS rate at runtime (Hz). Because
-        // the *boot* clock above is the safe floor, ramping to a higher state via
-        // this knob is self-recovering: if a rate trips UVLO the device just
-        // resets and boots again at the floor. Best-effort (diagnostic only).
-        // SAFETY: FFI to the companion module; `as_raw()` is a valid device ptr.
-        unsafe {
-            bindings::edgetpu_dvfs_debugfs_init(pdev.as_ref().as_raw());
-        }
+            // The Edge TPU is a 36-bit DMA master (rio: dma_set_mask(36)).
+            // SAFETY: the device is still probing; no concurrent DMA use.
+            unsafe { pdev.dma_set_mask_and_coherent(DmaMask::try_new(36)?)? };
 
-        // Map the persistent CSR window + carveout data region used by the runtime VII mailbox path
-        // (so per-submit queue access memcpy's through a held mapping, not a memremap per call).
-        crate::csr::init()?;
-        crate::mem::init()?;
-        // Pin MIF/INT to top frequency — the firmware DMAs every inference op through memory and the
-        // bus governor can't see that load, so the buses otherwise idle at ~13% and each op runs ~5x
-        // slower (measured: 154 us vs 731 us per submit). Best-effort; never blocks bring-up.
-        crate::mem::bus_qos_init();
+            // Power the TPU rail via the ACPM DVFS channel (clk "tpu"). Requesting a
+            // non-zero rate is what actually powers the block on this port — there is
+            // no genpd yet (same as the mainline GPU). Kept alive in the driver data.
+            //
+            // Bring the TPU up at UUD (226 MHz) — the janeiro DVFS *floor*, not the
+            // ceiling (config-pwr-state.h: UUD 226 / SUD 627 / UD 845 / NOM 1066 MHz).
+            // Pinning NOM (1066) here the instant the firmware starts is a sharp
+            // current step that trips the IF-PMIC (max77759) UVLO at ~12.2 s of boot,
+            // *while GPU + display are also ramping* — a reboot loop
+            // (0xcfcd UVLO). Coming up at the floor removes that boot-time current
+            // step; the rate is raised on demand for inference via the runtime knob
+            // (`/sys/kernel/debug/edgetpu/tpu_clk_hz`, edgetpu_dvfs_debugfs_init).
+            // The firmware runs correctly at any DVFS state, just slower per mailbox
+            // op at a lower clock (SUD/627 was ~1.7× slower than NOM; the whole
+            // per-submit gap vs the AOSP chardev was this clock, not driver overhead).
+            let clk = Clk::get(pdev.as_ref(), Some(c"tpu"))?;
+            clk.set_rate(Hertz::from_mhz(226))?; // UUD — the DVFS floor (see above)
+            clk.prepare_enable()?;
+            // Expose a debugfs knob to set the TPU DVFS rate at runtime (Hz). Because
+            // the *boot* clock above is the safe floor, ramping to a higher state via
+            // this knob is self-recovering: if a rate trips UVLO the device just
+            // resets and boots again at the floor. Best-effort (diagnostic only).
+            // SAFETY: FFI to the companion module; `as_raw()` is a valid device ptr.
+            unsafe {
+                bindings::edgetpu_dvfs_debugfs_init(pdev.as_ref().as_raw());
+            }
 
-        // Bring up the firmware (M1a/M1b) and activate the VII mailbox (M2).
-        // Non-fatal so the accel device stays bound for inspection on failure.
-        let mut kci = Kci::new();
-        let mut vii = [Vii::new(0), Vii::new(1)];
-        match crate::bringup::firmware_bringup(pdev.as_ref(), &reg, &ssmt, &mut kci, &mut vii) {
-            Ok(()) => dev_info!(pdev, "edgetpu: M2 bring-up complete\n"),
-            Err(e) => dev_err!(pdev, "edgetpu: bring-up failed: {:?}\n", e),
-        }
+            // Map the persistent CSR window + carveout data region used by the runtime VII mailbox path
+            // (so per-submit queue access memcpy's through a held mapping, not a memremap per call).
+            crate::csr::init()?;
+            crate::mem::init()?;
+            // Pin MIF/INT to top frequency — the firmware DMAs every inference op through memory and the
+            // bus governor can't see that load, so the buses otherwise idle at ~13% and each op runs ~5x
+            // slower (measured: 154 us vs 731 us per submit). Best-effort; never blocks bring-up.
+            crate::mem::bus_qos_init();
 
-        let platform: ARef<platform::Device> = pdev.into();
+            // Bring up the firmware (M1a/M1b) and activate the VII mailbox (M2).
+            // Non-fatal so the accel device stays bound for inspection on failure.
+            let mut kci = Kci::new();
+            let mut vii = [Vii::new(0), Vii::new(1)];
+            match crate::bringup::firmware_bringup(pdev.as_ref(), &reg, &ssmt, &mut kci, &mut vii) {
+                Ok(()) => dev_info!(pdev, "edgetpu: M2 bring-up complete\n"),
+                Err(e) => dev_err!(pdev, "edgetpu: bring-up failed: {:?}\n", e),
+            }
 
-        let data = try_pin_init!(EdgeTpuData {
-            pdev: platform.clone(),
-            mbox <- new_mutex!(MailboxState {
-                kci,
-                // Each mailbox keeps the FIXED VCID it was activated on at bring-up (slot i -> VCID
-                // i); every reset reuses it with first_open=true so registrations never accumulate.
-                vii,
-                bo: BoAllocator::new(),
-                // Nobody holds the device until the node is opened; `file.rs` admits exactly one.
-                client_attached: false,
-                stalls: [0; NUM_VII],
-                lost: false,
-            }),
-        });
+            let platform: ARef<platform::Device> = pdev.into();
 
-        let tdev = drm::UnregisteredDevice::<EdgeTpuDriver>::new(pdev, data)?;
-        // SAFETY: `reg` is stored in `EdgeTpuPlatformData` and dropped when the driver is
-        // unbound; it is never forgotten.
-        let reg = unsafe { drm::Registration::new(pdev.as_ref(), tdev, Ok::<(), Error>(()), 0)? };
+            let data = try_pin_init!(EdgeTpuData {
+                pdev: platform.clone(),
+                mbox <- new_mutex!(MailboxState {
+                    kci,
+                    // Each mailbox keeps the FIXED VCID it was activated on at bring-up (slot i -> VCID
+                    // i); every reset reuses it with first_open=true so registrations never accumulate.
+                    vii,
+                    bo: BoAllocator::new(),
+                    // Nobody holds the device until the node is opened; `file.rs` admits exactly one.
+                    client_attached: false,
+                    stalls: [0; NUM_VII],
+                    lost: false,
+                }),
+            });
 
-        dev_info!(pdev, "Edge TPU (gs201): accel device registered.\n");
-
-        Ok(EdgeTpuPlatformData {
-            _reg: reg,
-            _clk: clk,
+            let tdev = drm::UnregisteredDevice::<EdgeTpuDriver>::new(pdev, data)?;
+            Ok(try_pin_init!(EdgeTpuPlatformData {
+                // SAFETY: `_reg` is stored in `EdgeTpuPlatformData` and dropped when the driver
+                // is unbound; it is never forgotten.
+                _reg <- unsafe { drm::Registration::new(pdev.as_ref(), tdev, Ok::<(), Error>(())) },
+                _clk: clk,
+                _: { dev_info!(pdev, "Edge TPU (gs201): accel device registered.\n") },
+            }))
         })
     }
 }
