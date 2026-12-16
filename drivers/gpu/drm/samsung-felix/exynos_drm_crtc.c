@@ -414,22 +414,18 @@ static void exynos_drm_crtc_destroy_state(struct drm_crtc *crtc,
 	kfree(exynos_crtc_state);
 }
 
-static void exynos_drm_crtc_reset(struct drm_crtc *crtc)
+static struct drm_crtc_state *exynos_drm_crtc_create_state(struct drm_crtc *crtc)
 {
 	struct exynos_drm_crtc_state *exynos_crtc_state;
 
-	if (crtc->state) {
-		exynos_drm_crtc_destroy_state(crtc, crtc->state);
-		crtc->state = NULL;
-	}
-
 	exynos_crtc_state = kzalloc(sizeof(*exynos_crtc_state), GFP_KERNEL);
-	if (exynos_crtc_state) {
-		exynos_crtc_state->dqe.enabled = true;
-		__drm_atomic_helper_crtc_reset(crtc, &exynos_crtc_state->base);
-	} else {
-		pr_err("failed to allocate exynos crtc state\n");
-	}
+	if (!exynos_crtc_state)
+		return ERR_PTR(-ENOMEM);
+
+	exynos_crtc_state->dqe.enabled = true;
+	__drm_atomic_helper_crtc_state_init(&exynos_crtc_state->base, crtc);
+
+	return &exynos_crtc_state->base;
 }
 
 static struct drm_crtc_state *
@@ -891,7 +887,7 @@ static int exynos_drm_crtc_late_register(struct drm_crtc *crtc)
 static const struct drm_crtc_funcs exynos_crtc_funcs = {
 	.set_config		= drm_atomic_helper_set_config,
 	.page_flip		= drm_atomic_helper_page_flip,
-	.reset			= exynos_drm_crtc_reset,
+	.atomic_create_state	= exynos_drm_crtc_create_state,
 	.atomic_duplicate_state	= exynos_drm_crtc_duplicate_state,
 	.atomic_destroy_state	= exynos_drm_crtc_destroy_state,
 	.atomic_set_property	= exynos_drm_crtc_set_property,
