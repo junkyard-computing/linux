@@ -5886,12 +5886,13 @@ int exynos_panel_common_init(struct mipi_dsi_device *dsi,
 	mutex_init(&ctx->lp_state_lock);
 
 	/*
-	 * drm_panel is refcounted since 7.3 and drm_panel_init() no longer
-	 * initialises the kref: the panel must come from devm_drm_panel_alloc()
+	 * drm_panel is refcounted since 7.3 (via its embedded bridge since 7.4)
+	 * and drm_panel_init() does not initialise the refcount: the panel must
+	 * come from devm_drm_panel_alloc()
 	 * (see the allocators in exynos_panel_probe() and the per-panel probes),
 	 * which also calls drm_panel_init(). Catch any allocator that did not.
 	 */
-	if (WARN_ON(!ctx->panel.container))
+	if (WARN_ON(!ctx->panel.bridge.container))
 		return -EINVAL;
 
 	ret = exynos_panel_of_backlight(ctx);
@@ -5899,8 +5900,6 @@ int exynos_panel_common_init(struct mipi_dsi_device *dsi,
 		dev_err(ctx->dev, "failed to register devtree backlight (%d)\n", ret);
 		return ret;
 	}
-
-	drm_panel_add(&ctx->panel);
 
 	ctx->bridge.funcs = &exynos_panel_bridge_funcs;
 #ifdef CONFIG_OF
@@ -5920,6 +5919,19 @@ int exynos_panel_common_init(struct mipi_dsi_device *dsi,
 	INIT_LIST_HEAD(&ctx->bridge.list);
 	kref_init(&ctx->bridge.refcount);
 	drm_bridge_add(&ctx->bridge);
+
+	/*
+	 * Since 7.4 every drm_panel embeds its own generic panel bridge, and
+	 * drm_panel_add() registers it under the same of_node as ctx->bridge.
+	 * of_drm_find_bridge() returns the FIRST bridge registered for a node,
+	 * and the DSIM looks ours up that way (dsim_find_bridge_legacy()), so
+	 * ctx->bridge must be added before the panel. Otherwise the DSIM attaches
+	 * the generic bridge: exynos_panel_bridge_funcs never run, and code that
+	 * container_of()s the attached bridge back to the exynos_panel reads the
+	 * wrong struct.
+	 */
+	drm_panel_add(&ctx->panel);
+	WARN_ON(of_drm_find_bridge(ctx->dev->of_node) != &ctx->bridge);
 
 	ret = sysfs_create_files(&dev->kobj, panel_attrs);
 	if (ret)
