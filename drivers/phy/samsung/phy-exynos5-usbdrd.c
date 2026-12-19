@@ -3548,6 +3548,7 @@ static const struct exynos5_usbdrd_phy_drvdata gs101_usbd31rd_phy = {
  */
 static const struct exynos5_usbdrd_phy_drvdata gs201_usbd31rd_phy = {
 	.phy_cfg			= phy_cfg_gs201,
+	.n_phy_cfg			= ARRAY_SIZE(phy_cfg_gs201),
 	.phy_tunes			= gs201_tunes,
 	.phy_ops			= &gs101_usbdrd_phy_ops,
 	.pmu_offset_usbdrd0_phy		= GS101_PHY_CTRL_USB20,
@@ -3568,6 +3569,7 @@ static const struct exynos5_usbdrd_phy_drvdata gs201_usbd31rd_phy = {
  */
 static const struct exynos5_usbdrd_phy_drvdata gs201_aosp_usbd31rd_phy = {
 	.phy_cfg			= phy_cfg_gs201_aosp,
+	.n_phy_cfg			= ARRAY_SIZE(phy_cfg_gs201_aosp),
 	.phy_tunes			= NULL,
 	.phy_ops			= &gs201_aosp_usbdrd_phy_ops,
 	.pmu_offset_usbdrd0_phy		= GS101_PHY_CTRL_USB20,
