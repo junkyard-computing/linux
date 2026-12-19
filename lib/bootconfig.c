@@ -1136,8 +1136,25 @@ static int __init xbc_parse_tree(void)
 	if (!ret) {
 		while (p < xbc_data + xbc_data_size - 1 && *p == '\0')
 			p++;
-		if (p < xbc_data + xbc_data_size - 1)
+		if (p < xbc_data + xbc_data_size - 1) {
+#ifdef __KERNEL__
+			/*
+			 * Google Pixel (felix/gs201) ABL hands over a bootconfig
+			 * with an embedded NUL followed by more data. Every kernel
+			 * before fac634087ad8 parsed up to the NUL and used that
+			 * prefix, which is where the androidboot.* keys live;
+			 * rejecting the whole block loses serialno/slot_suffix.
+			 * Keep the prefix, but say what was dropped.
+			 */
+			size_t tail = xbc_data + xbc_data_size - 1 - p;
+
+			pr_warn("bootconfig: ignoring %zu bytes after NUL at offset %ld: %*pE\n",
+				tail, (long)(p - xbc_data),
+				(int)min_t(size_t, tail, 96), p);
+#else
 			ret = xbc_parse_error("Unexpected data after null character", p);
+#endif
+		}
 	}
 
 	return ret;
